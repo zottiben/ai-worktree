@@ -78,17 +78,34 @@ func getRunE(cmd *cobra.Command, args []string) error {
 	_, err = shell.Spawn(wtPath, env)
 
 	// Subshell exited — handle return
+	entry, err := pool.FindByPath(poolDir, wtPath)
+	if err != nil {
+		return err
+	}
+	if entry == nil {
+		fmt.Fprintln(os.Stderr, "🌳 Worktree was destroyed.")
+		return nil
+	}
+	if entry.Leased || entry.OwnerPID != 0 && entry.OwnerPID != int32(os.Getpid()) {
+		// Returned from inside the subshell and taken by someone else since.
+		fmt.Fprintf(os.Stderr, "🌳 Worktree %s is held by another session; left as it is.\n", entry.Name)
+		return nil
+	}
+
 	if err := git.DetachWorktree(wtPath); err != nil {
 		fmt.Fprintf(os.Stderr, "🌳 Warning: failed to detach worktree HEAD: %v\n", err)
 	}
 
-	dirty, _ := git.IsDirty(wtPath)
-	if dirty {
-		fmt.Fprintf(os.Stderr, "🌳 Worktree has uncommitted changes.\n")
+	lost, err := unsavedWork(wtPath)
+	if err != nil {
+		lost = []string{"changes awt could not check (" + err.Error() + ")"}
+	}
+	if len(lost) > 0 {
+		fmt.Fprintf(os.Stderr, "🌳 Worktree %s has %s.\n", entry.Name, strings.Join(lost, " and "))
 
-		ok, promptErr := ui.Confirm("Clean worktree and return to pool?", true)
+		ok, promptErr := confirm("Discard them and return it to the pool?", true)
 		if promptErr != nil || !ok {
-			fmt.Fprintln(os.Stderr, "🌳 Worktree left dirty. Use 'awt return --force' to clean it later.")
+			fmt.Fprintf(os.Stderr, "🌳 Kept worktree %s as it is. Run 'awt return %s' when you are done with it.\n", entry.Name, entry.Name)
 			return nil
 		}
 	}

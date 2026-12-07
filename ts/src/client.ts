@@ -153,13 +153,15 @@ export class AwtClient {
   }
 
   /**
-   * `awt destroy <target> [flags] --json` — permanently remove worktree(s).
-   * Without `yes` this is a dry run.
+   * `awt destroy <target> [--all] [--yes] [--dry-run] --json` - permanently
+   * remove worktree(s). The branch checked out in a worktree is kept.
    *
-   * A single named target that is skipped for a missing flag makes the binary
-   * exit non-zero while still printing a valid {@link DestroyResult}. That is a
-   * *soft* outcome: the parsed result (with its `skipped` entries) is returned
-   * rather than thrown. Only an unparseable payload throws.
+   * A single worktree with nothing to lose is destroyed straight away. One
+   * that would lose work (uncommitted changes, commits on no branch, a lease or
+   * running processes) is kept unless `yes` is set; the binary then exits
+   * non-zero while still printing a valid {@link DestroyResult}. That is a
+   * *soft* outcome: the parsed result (its skip has `needsConfirmation`) is
+   * returned rather than thrown. Only an unparseable payload throws.
    *
    * @throws {@link AwtError} if the binary produced no parseable JSON.
    */
@@ -170,9 +172,7 @@ export class AwtClient {
     const args = ["destroy", target, "--json"];
     if (options.all) args.push("--all");
     if (options.yes) args.push("--yes");
-    if (options.includeUnlanded) args.push("--include-unlanded");
-    if (options.includeInUse) args.push("--include-in-use");
-    if (options.includeLeased) args.push("--include-leased");
+    if (options.dryRun) args.push("--dry-run");
 
     const { stdout, stderr, code } = await execCapture(
       this.binaryPath,

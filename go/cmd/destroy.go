@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -18,78 +17,61 @@ import (
 )
 
 var (
-	destroyAll             bool
-	destroyYes             bool
-	destroyIncludeUnlanded bool
-	destroyIncludeInUse    bool
-	destroyIncludeLeased   bool
-	destroyJSON            bool
+	destroyAll    bool
+	destroyYes    bool
+	destroyDryRun bool
+	destroyJSON   bool
+	// Accepted and ignored so scripts and agents that learned the old per-risk
+	// flags keep working; --yes covers them now.
+	destroyRetiredFlags [3]bool
 )
 
 var destroyCmd = &cobra.Command{
-	Use:   "destroy <name|path> [--all]",
-	Short: "Remove worktrees from the pool, safely by default",
-	Long: `Remove worktrees from the pool. Destroy is the deliberate tool for removing a
-worktree even though it still has unlanded work, but it is safe by default.
+	Use:   "destroy [name|path]",
+	Short: "Remove a worktree you have finished with",
+	Long: `Remove a worktree you have finished with.
 
-Targets are narrow and explicit:
-
-  awt destroy <name>                 Target one worktree in the current repo's pool.
-  awt destroy <worktree-path>        Target exactly one worktree by path.
-  awt destroy <pool-path> --all      Target all worktrees in THAT pool.
+  awt destroy                      Destroy the worktree you are in.
+  awt destroy <name>               Destroy a worktree in the current repo's pool.
+  awt destroy <worktree-path>      Destroy exactly one worktree by path.
+  awt destroy <pool-path> --all    Destroy every worktree in THAT pool that has
+                                   nothing to lose.
 
 Names are those shown by 'awt status', e.g. 'awt destroy 5'. Existing relative
 paths are treated as paths, not names; use ./path to explicitly name a path.
-There is no cross-pool or global destroy; --all without a pool path is an error.
 
-Destroy is a dry run by default: it prints a risk-revealing preview and removes
-nothing. Pass --yes to execute.
+The branch checked out in the worktree is kept, so committed work on a branch
+is never lost. If destroying the worktree would lose or interrupt something -
+uncommitted changes, commits on no branch, a lease or running processes -
+destroy lists it and asks first. Processes are stopped before removal; the
+shell or agent that runs destroy is never stopped. Pass --yes to skip the
+question. Without a terminal to ask on, destroy fails instead of asking.
 
-A bare destroy removes only the genuinely disposable set (merged, clean, idle,
-unleased) and SKIPS everything else, telling you which flag would include it.
-Each risky class is opt-in:
-
-  --include-unlanded   Also remove dirty, unmerged, or unverified worktrees
-                       (DATA LOSS).
-  --include-in-use     Also remove worktrees with a running process or owner
-                       reservation (processes terminated cleanly first).
-  --include-leased     Also remove a leased worktree. Honored only for a single
-                       worktree named by name or path; leased worktrees are NEVER
-                       removed by --all.
-
-Single-target skips for missing flags exit non-zero so scripts notice. Bulk
---all skips are normal and exit zero.`,
+--all asks once before removing several worktrees and never removes one with
+something to lose; destroy those by name.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: destroyRunE,
 }
 
 func init() {
-	destroyCmd.Flags().BoolVar(&destroyAll, "all", false, "Remove all worktrees in the named pool (requires a pool path)")
-	destroyCmd.Flags().BoolVar(&destroyYes, "yes", false, "Execute the removal instead of doing a dry run")
-	destroyCmd.Flags().BoolVar(&destroyIncludeUnlanded, "include-unlanded", false, "Also remove dirty, unmerged, or unverified worktrees (irreversible data loss)")
-	destroyCmd.Flags().BoolVar(&destroyIncludeInUse, "include-in-use", false, "Also remove worktrees with a running process or owner reservation (processes terminated cleanly first)")
-	destroyCmd.Flags().BoolVar(&destroyIncludeLeased, "include-leased", false, "Also remove a leased worktree; only for a single name or path, never via --all")
-	destroyCmd.Flags().BoolVar(&destroyJSON, "json", false, "Emit machine-readable JSON to stdout")
+	destroyCmd.Flags().BoolVar(&destroyAll, "all", false, "Destroy every worktree in the named pool that has nothing to lose (requires a pool path)")
+	destroyCmd.Flags().BoolVarP(&destroyYes, "yes", "y", false, "Do not ask; destroy even if work would be lost")
+	destroyCmd.Flags().BoolVarP(&destroyYes, "force", "f", false, "Same as --yes")
+	destroyCmd.Flags().BoolVar(&destroyDryRun, "dry-run", false, "Show what would be destroyed and remove nothing")
+	destroyCmd.Flags().BoolVar(&destroyJSON, "json", false, "Emit machine-readable JSON to stdout; never asks")
+	for i, name := range []string{"include-unlanded", "include-in-use", "include-leased"} {
+		destroyCmd.Flags().BoolVar(&destroyRetiredFlags[i], name, false, "")
+		_ = destroyCmd.Flags().MarkDeprecated(name, "destroy lists what would be lost and asks; pass --yes to skip the question")
+	}
 	rootCmd.AddCommand(destroyCmd)
 }
 
 func destroyRunE(cmd *cobra.Command, args []string) error {
-	if destroyIncludeLeased && destroyAll {
-		return errors.New("--include-leased cannot be combined with --all; specify a single worktree name or path instead (leased worktrees are never removed in bulk)")
-	}
-
 	preDestroy, err := destroyPreDestroyHooks()
 	if err != nil {
 		return err
 	}
-
-	opts := pool.DestroyOptions{
-		DryRun:          !destroyYes,
-		IncludeUnlanded: destroyIncludeUnlanded,
-		IncludeInUse:    destroyIncludeInUse,
-		IncludeLeased:   destroyIncludeLeased,
-		PreDestroy:      preDestroy,
-	}
+	opts := pool.DestroyOptions{DryRun: destroyDryRun, PreDestroy: preDestroy}
 
 	if destroyAll {
 		if len(args) == 0 {
@@ -99,37 +81,97 @@ func destroyRunE(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		result, err := pool.DestroyPool(poolDir, opts)
-		if err != nil {
-			return err
-		}
-		if destroyJSON {
-			return writeJSON(os.Stdout, destroyResultToJSON(result, opts.DryRun))
-		}
-		printDestroyResult(os.Stdout, result, opts, ui.PrettyPath(poolDir), true)
-		return nil
+		return destroyPoolRunE(poolDir, opts)
 	}
 
-	if len(args) == 0 {
-		return errors.New("specify a worktree name or path to destroy, or a pool path with --all")
-	}
-
-	poolDir, wtPath, err := resolveWorktreeTarget(args[0])
+	poolDir, wtPath, err := resolveCurrentOrTarget(args)
 	if err != nil {
 		return err
+	}
+	inside := shellInside(wtPath)
+	repoRoot, _ := git.FindMainRepoRootFrom(wtPath)
+
+	if destroyYes {
+		opts.Accepted = pool.DestroyRisks()
 	}
 	result, err := pool.DestroyWorktree(poolDir, wtPath, opts)
 	if err != nil {
 		return err
 	}
+	if skip, ok := confirmationNeeded(result); ok && !opts.DryRun && !destroyJSON && isInteractive() {
+		printDestroyRisks(os.Stderr, skip.Target)
+		yes, err := confirm(fmt.Sprintf("Destroy worktree %s anyway?", skip.Target.Name), false)
+		if err != nil || !yes {
+			fmt.Fprintf(os.Stderr, "🌳 Kept worktree %s.\n", skip.Target.Name)
+			return nil
+		}
+		opts.Accepted = skip.Target.Classes
+		if result, err = pool.DestroyWorktree(poolDir, wtPath, opts); err != nil {
+			return err
+		}
+	}
+
 	if destroyJSON {
 		if err := writeJSON(os.Stdout, destroyResultToJSON(result, opts.DryRun)); err != nil {
 			return err
 		}
 		return destroySingleExit(result, opts)
 	}
-	printDestroyResult(os.Stdout, result, opts, ui.PrettyPath(wtPath), false)
+	printDestroyWorktree(os.Stdout, result, opts)
+	if len(result.Destroyed) > 0 && inside {
+		printLeaveHint(os.Stderr, wtPath, repoRoot, "in the removed directory")
+	}
 	return destroySingleExit(result, opts)
+}
+
+// destroyPoolRunE removes the disposable worktrees of one pool. It shows them
+// and asks once first, because it removes more than one worktree.
+func destroyPoolRunE(poolDir string, opts pool.DestroyOptions) error {
+	scope := ui.PrettyPath(poolDir)
+	if !opts.DryRun && !destroyYes {
+		plan, err := pool.DestroyPool(poolDir, pool.DestroyOptions{DryRun: true})
+		if err != nil {
+			return err
+		}
+		if len(plan.Planned) > 0 {
+			if destroyJSON || !isInteractive() {
+				if destroyJSON {
+					if err := writeJSON(os.Stdout, destroyResultToJSON(plan, true)); err != nil {
+						return err
+					}
+				} else {
+					printDestroyPool(os.Stdout, plan, pool.DestroyOptions{DryRun: true}, scope)
+				}
+				return fmt.Errorf("did not destroy %d %s: re-run with --yes to confirm",
+					len(plan.Planned), plural("worktree", len(plan.Planned)))
+			}
+			printDestroyPool(os.Stderr, plan, pool.DestroyOptions{DryRun: true}, scope)
+			yes, err := confirm(fmt.Sprintf("Destroy %d %s?", len(plan.Planned), plural("worktree", len(plan.Planned))), false)
+			if err != nil || !yes {
+				fmt.Fprintln(os.Stderr, "🌳 Nothing destroyed.")
+				return nil
+			}
+		}
+	}
+
+	result, err := pool.DestroyPool(poolDir, opts)
+	if err != nil {
+		return err
+	}
+	if destroyJSON {
+		return writeJSON(os.Stdout, destroyResultToJSON(result, opts.DryRun))
+	}
+	printDestroyPool(os.Stdout, result, opts, scope)
+	return nil
+}
+
+// confirmationNeeded returns the skip of a single worktree that was kept only
+// because its risks were not accepted.
+func confirmationNeeded(result pool.DestroyResult) (pool.DestroySkip, bool) {
+	if len(result.Destroyed) > 0 || len(result.Skipped) != 1 || !result.Skipped[0].NeedsConfirmation {
+		return pool.DestroySkip{}, false
+	}
+	return result.Skipped[0], true
 }
 
 // destroyPreDestroyHooks returns the user-level pre_destroy hooks. Destroy can
@@ -169,56 +211,70 @@ func resolveDestroyPoolFromTarget(targetPath string) (string, error) {
 	return config.ResolvePoolDir(repoRoot, cfg.Root)
 }
 
-// destroySingleExit makes a single named destruction fail loudly when the
-// requested worktree was not removed, so scripts notice that a flag was missing.
+// destroySingleExit makes a single destruction fail loudly when the worktree
+// was not removed, so scripts and agents notice.
 func destroySingleExit(result pool.DestroyResult, opts pool.DestroyOptions) error {
-	if opts.DryRun || len(result.Destroyed) > 0 {
+	if opts.DryRun || len(result.Destroyed) > 0 || len(result.Skipped) == 0 {
 		return nil
 	}
-	for _, skip := range result.Skipped {
-		if skip.LeasedBulk {
-			continue
-		}
-		if len(skip.NeededFlags) > 0 {
-			return fmt.Errorf("did not destroy %s (%s); re-run with %s",
-				skip.Target.Name, skip.Target.Class, strings.Join(skip.NeededFlags, " "))
-		}
-		if skip.NeededFlag != "" {
-			return fmt.Errorf("did not destroy %s (%s); re-run with %s",
-				skip.Target.Name, skip.Target.Class, skip.NeededFlag)
-		}
-		return fmt.Errorf("did not destroy %s: %s", skip.Target.Name, skip.Target.Detail)
+	skip := result.Skipped[0]
+	if skip.NeedsConfirmation {
+		return fmt.Errorf("did not destroy worktree %s: it has %s. Re-run with --yes to destroy it anyway",
+			skip.Target.Name, strings.Join(skip.Target.Risks, "; "))
 	}
-	return nil
+	return fmt.Errorf("did not destroy worktree %s: %s", skip.Target.Name, skip.Reason)
 }
 
-func printDestroyResult(w io.Writer, result pool.DestroyResult, opts pool.DestroyOptions, scope string, all bool) {
+// printDestroyRisks lists what destroying target would lose or interrupt.
+func printDestroyRisks(w io.Writer, target pool.DestroyTarget) {
+	fmt.Fprintf(w, "🌳 Worktree %s (%s) has:\n", target.Name, ui.PrettyPath(target.Path))
+	for _, risk := range target.Risks {
+		fmt.Fprintf(w, "  - %s\n", risk)
+	}
+	if target.Branch != "" {
+		fmt.Fprintf(w, "🌳 Branch %s is kept.\n", target.Branch)
+	}
+}
+
+func printDestroyWorktree(w io.Writer, result pool.DestroyResult, opts pool.DestroyOptions) {
+	if opts.DryRun {
+		for _, t := range result.Planned {
+			fmt.Fprintf(w, "🌳 Dry run: would destroy worktree %s (%s) and free %s.\n", t.Name, ui.PrettyPath(t.Path), formatBytes(t.Bytes))
+			if len(t.Risks) > 0 {
+				fmt.Fprintf(w, "🌳 It has %s.\n", strings.Join(t.Risks, "; "))
+			}
+		}
+		for _, s := range result.Skipped {
+			printDestroyRisks(w, s.Target)
+			fmt.Fprintf(w, "🌳 'awt destroy %s' asks before destroying it; --yes skips the question.\n", s.Target.Name)
+		}
+		return
+	}
+	for _, t := range result.Destroyed {
+		fmt.Fprintf(w, "🌳 Destroyed worktree %s (%s) and freed %s.", t.Name, ui.PrettyPath(t.Path), formatBytes(t.Bytes))
+		if t.Branch != "" {
+			fmt.Fprintf(w, " Branch %s is kept.", t.Branch)
+		}
+		fmt.Fprintln(w)
+	}
+}
+
+func printDestroyPool(w io.Writer, result pool.DestroyResult, opts pool.DestroyOptions, scope string) {
 	if opts.DryRun {
 		if len(result.Planned) == 0 {
-			if len(result.Skipped) == 0 {
-				fmt.Fprintf(w, "🌳 Nothing to destroy in %s.\n", scope)
-				return
-			}
-			fmt.Fprintf(w, "🌳 Dry run: nothing disposable to destroy in %s.\n", scope)
+			fmt.Fprintf(w, "🌳 Nothing to destroy in %s.\n", scope)
 			printDestroySkipped(w, result.Skipped)
 			return
 		}
-
-		fmt.Fprintf(w, "🌳 Dry run: would destroy %d %s in %s and reclaim %s.\n",
+		fmt.Fprintf(w, "🌳 Would destroy %d %s in %s and free %s:\n",
 			len(result.Planned), plural("worktree", len(result.Planned)), scope, formatBytes(result.PlannedBytes))
 		printDestroyTargets(w, result.Planned)
 		printDestroySkipped(w, result.Skipped)
-		fmt.Fprintf(w, "🌳 Re-run with %s to destroy %s.\n",
-			destroyExecuteFlags(opts), plural("this worktree", len(result.Planned)))
 		return
 	}
 
 	if len(result.Destroyed) == 0 {
-		if len(result.Skipped) == 0 {
-			fmt.Fprintf(w, "🌳 Nothing to destroy in %s.\n", scope)
-			return
-		}
-		fmt.Fprintf(w, "🌳 Destroyed 0 worktrees in %s.\n", scope)
+		fmt.Fprintf(w, "🌳 Nothing to destroy in %s.\n", scope)
 		printDestroySkipped(w, result.Skipped)
 		return
 	}
@@ -230,24 +286,19 @@ func printDestroyResult(w io.Writer, result pool.DestroyResult, opts pool.Destro
 }
 
 func printDestroyTargets(w io.Writer, targets []pool.DestroyTarget) {
-	tagWidth, sizeWidth := 0, 0
-	tags := make([]string, len(targets))
+	sizeWidth := 0
 	sizes := make([]string, len(targets))
 	for i, t := range targets {
-		tags[i] = destroyTag(t)
 		sizes[i] = formatBytes(t.Bytes)
-		if len(tags[i]) > tagWidth {
-			tagWidth = len(tags[i])
-		}
 		if len(sizes[i]) > sizeWidth {
 			sizeWidth = len(sizes[i])
 		}
 	}
 
 	for i, t := range targets {
-		fmt.Fprintf(w, "  %-4s  %-*s  %*s  %s", t.Name, tagWidth, tags[i], sizeWidth, sizes[i], ui.PrettyPath(t.Path))
-		if t.Detail != "" {
-			fmt.Fprintf(w, "  (%s)", t.Detail)
+		fmt.Fprintf(w, "  %-4s  %*s  %s", t.Name, sizeWidth, sizes[i], ui.PrettyPath(t.Path))
+		if t.Branch != "" {
+			fmt.Fprintf(w, "  (branch %s kept)", t.Branch)
 		}
 		fmt.Fprintln(w)
 	}
@@ -258,67 +309,21 @@ func printDestroySkipped(w io.Writer, skipped []pool.DestroySkip) {
 		return
 	}
 
-	fmt.Fprintf(w, "🌳 Skipped %d %s:\n", len(skipped), plural("worktree", len(skipped)))
-	tagWidth := 0
-	tags := make([]string, len(skipped))
-	for i, s := range skipped {
-		tags[i] = destroyTag(s.Target)
-		if len(tags[i]) > tagWidth {
-			tagWidth = len(tags[i])
-		}
-	}
-	for i, s := range skipped {
-		fmt.Fprintf(w, "  %-4s  %-*s  %s  %s\n",
-			s.Target.Name, tagWidth, tags[i], ui.PrettyPath(s.Target.Path), destroySkipHint(s))
+	fmt.Fprintf(w, "🌳 Kept %d %s:\n", len(skipped), plural("worktree", len(skipped)))
+	for _, s := range skipped {
+		fmt.Fprintf(w, "  %-4s  %s  %s\n", s.Target.Name, ui.PrettyPath(s.Target.Path), destroySkipHint(s))
 	}
 }
 
 func destroySkipHint(s pool.DestroySkip) string {
-	if s.LeasedBulk {
-		return "leased: name the exact path with " + pool.IncludeLeasedFlag + " (never removed by --all)"
-	}
-	if len(s.NeededFlags) > 0 {
-		return "re-run with " + strings.Join(s.NeededFlags, " ") + " to include"
-	}
-	if s.NeededFlag != "" {
-		return "re-run with " + s.NeededFlag + " to include"
-	}
-	if s.Target.Detail != "" {
-		return s.Target.Detail
+	risks := strings.Join(s.Target.Risks, "; ")
+	switch {
+	case s.Reason != "":
+		return s.Reason
+	case s.NameRequired:
+		return risks + "; to remove it anyway: awt destroy " + s.Target.Name
+	case s.NeedsConfirmation:
+		return risks + "; re-run with --yes to destroy it anyway"
 	}
 	return "left in place"
-}
-
-func destroyTag(t pool.DestroyTarget) string {
-	classes := t.Classes
-	if len(classes) == 0 {
-		classes = []pool.DestroyClass{t.Class}
-	}
-	parts := make([]string, 0, len(classes))
-	for _, class := range classes {
-		if class == pool.DestroyInUse && len(t.Processes) > 0 {
-			pids := make([]string, len(t.Processes))
-			for i, p := range t.Processes {
-				pids[i] = strconv.Itoa(int(p.PID))
-			}
-			parts = append(parts, "in-use:"+strings.Join(pids, ","))
-			continue
-		}
-		parts = append(parts, string(class))
-	}
-	return "[" + strings.Join(parts, ",") + "]"
-}
-
-func destroyExecuteFlags(opts pool.DestroyOptions) string {
-	flags := []string{"--yes"}
-	if opts.IncludeUnlanded {
-		flags = append(flags, pool.IncludeUnlandedFlag)
-	}
-	if opts.IncludeInUse {
-		flags = append(flags, pool.IncludeInUseFlag)
-	}
-	if opts.IncludeLeased {
-		flags = append(flags, pool.IncludeLeasedFlag)
-	}
-	return strings.Join(flags, " ")
 }

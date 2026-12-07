@@ -57,14 +57,19 @@ await awt.status();                        // parsed StatusResult
 await awt.enterPath("1");                  // slot path, no subshell
 await awt.returnWorktree(path, { force: true });
 await awt.prune({ yes: true });            // parsed PruneResult
-await awt.destroy(path, { includeLeased: true, yes: true }); // DestroyResult
+await awt.destroy(path, { yes: true });   // DestroyResult; the branch is kept
 await awt.init();
 ```
 
-`destroy` is intentionally forgiving: when a single named target is skipped for
-a missing flag the binary exits non-zero but still prints a valid result — the
-SDK returns that parsed `DestroyResult` (check `.skipped`) instead of throwing.
-It only throws when the output is unparseable.
+`destroy` removes a worktree with nothing to lose straight away. One that would
+lose work (uncommitted changes, commits on no branch, a lease or running
+processes) needs `yes`: without it the binary exits non-zero but still prints a
+valid result, and the SDK returns that parsed `DestroyResult` (its skip has
+`needsConfirmation`) instead of throwing. Pass `dryRun` to preview. It only
+throws when the output is unparseable.
+
+`returnWorktree` without `force` throws when the reset would discard
+uncommitted changes or commits on no branch.
 
 ## Locating the `awt` binary
 

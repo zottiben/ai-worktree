@@ -82,7 +82,7 @@ func TestMissingLeaseSurvivesCleanupAndRestoration(t *testing.T) {
 	if err != nil || len(pruned.Pruned) != 0 {
 		t.Fatalf("missing lease must not be pruned: %+v, %v", pruned, err)
 	}
-	destroyed, err := DestroyPool(poolDir, DestroyOptions{IncludeLeased: true, IncludeUnlanded: true, IncludeInUse: true})
+	destroyed, err := DestroyPool(poolDir, DestroyOptions{Accepted: DestroyRisks()})
 	if err != nil || len(destroyed.Destroyed) != 0 || len(destroyed.Skipped) != 1 {
 		t.Fatalf("missing lease must not be bulk-destroyed: %+v, %v", destroyed, err)
 	}

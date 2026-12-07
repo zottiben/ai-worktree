@@ -94,7 +94,7 @@ export type DestroyClass =
   | "leased"
   | "in-use"
   | "dirty"
-  | "unmerged"
+  | "unbranched-commits"
   | "unverified";
 
 /** A worktree planned for or actually destroyed — from `awt destroy --json`. */
@@ -103,35 +103,40 @@ export interface DestroyTarget {
   path: string;
   /** Every classification that applies to this target. */
   classes: DestroyClass[];
+  /** What removing it loses or interrupts, one entry per risky class. */
+  risks: string[];
+  /** Branch checked out in the worktree, kept by destroy; `""` when detached. */
+  branch: string;
   /** Size in bytes. */
   bytes: number;
-  /** Extended detail. */
-  detail: string;
-  /** Processes running inside the target. */
+  /** Processes running inside the target, other than the caller's own. */
   processes: ProcessInfo[];
 }
 
-/** A worktree destroy declined to touch, with the flags it would need. */
+/** A worktree destroy left in place, and why. */
 export interface DestroySkip {
   name: string;
   path: string;
   classes: DestroyClass[];
-  /** Flags that would have to be passed to include this target. */
-  neededFlags: string[];
-  /** True when skipped because a bulk op refused to touch a leased tree. */
-  leasedBulk: boolean;
-  detail: string;
+  /** What removing it would lose or interrupt. */
+  risks: string[];
+  /** True when only confirmation was missing: destroy it again with `yes`. */
+  needsConfirmation: boolean;
+  /** True when `all` kept it because it has something to lose: destroy it by name. */
+  nameRequired: boolean;
+  /** Any other reason it was kept, or `""`. */
+  reason: string;
 }
 
 /** Full result of `awt destroy --json`. */
 export interface DestroyResult {
-  /** True when this was a dry run (no `--yes`). */
+  /** True for a preview: `dryRun`, or an `all` plan that was not confirmed. */
   dryRun: boolean;
   /** Targets that would be destroyed (dry run) — the plan. */
   planned: DestroyTarget[];
   /** Targets that were actually destroyed. */
   destroyed: DestroyTarget[];
-  /** Targets skipped, with the flags they'd need. */
+  /** Targets left in place, and why. */
   skipped: DestroySkip[];
   /** Total bytes across planned targets. */
   plannedBytes: number;
@@ -163,7 +168,10 @@ export interface AcquireLeaseOptions {
 
 /** Options for {@link AwtClient.returnWorktree}. */
 export interface ReturnOptions {
-  /** Force the return even if the worktree is dirty or has live processes. */
+  /**
+   * Discard uncommitted changes and commits on no branch. Without it, a
+   * return that would lose them fails.
+   */
   force?: boolean;
 }
 
@@ -180,16 +188,15 @@ export interface PruneOptions {
 
 /** Options for {@link AwtClient.destroy}. */
 export interface DestroyOptions {
-  /** Treat `target` as a pool path and destroy all of its worktrees. */
+  /**
+   * Treat `target` as a pool path and destroy its worktrees that have nothing
+   * to lose. Needs `yes`; otherwise only the plan is returned.
+   */
   all?: boolean;
-  /** Actually perform the destroy (otherwise it is a dry run). */
+  /** Destroy even if work would be lost, and confirm an `all` removal. */
   yes?: boolean;
-  /** Include worktrees whose work has not been landed/merged. */
-  includeUnlanded?: boolean;
-  /** Include worktrees with live processes. */
-  includeInUse?: boolean;
-  /** Include worktrees that are durably leased. */
-  includeLeased?: boolean;
+  /** Only report what would be destroyed. */
+  dryRun?: boolean;
 }
 
 /** Context handed to the callback of {@link AwtClient.withWorktree}. */

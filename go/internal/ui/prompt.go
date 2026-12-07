@@ -5,7 +5,20 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/mattn/go-isatty"
 )
+
+// Interactive reports whether awt can ask the user a question: stdin and
+// stderr are both terminals. Agents, scripts and pipes get an error naming the
+// flag to pass instead of a prompt nobody can answer.
+func Interactive() bool {
+	return isTerminal(os.Stdin) && isTerminal(os.Stderr)
+}
+
+func isTerminal(f *os.File) bool {
+	return isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())
+}
 
 // Confirm asks a yes/no question on stderr and reads the answer from stdin.
 // An empty answer returns defaultYes.

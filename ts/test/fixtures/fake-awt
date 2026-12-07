@@ -52,16 +52,16 @@ JSON
 
   destroy)
     # `destroy <target> --json ...`
-    #   with --include-leased: destroys the (leased) target, exit 0.
-    #   without it: single named target is skipped for a missing flag -> the
+    #   with --yes: destroys the (leased) target, exit 0.
+    #   without it: the single named target is kept until confirmed -> the
     #   binary prints valid DestroyJSON but exits NON-ZERO (soft outcome).
-    if [[ "$*" == *"--include-leased"* ]]; then
+    if [[ "$*" == *"--yes"* ]]; then
       cat <<'JSON'
-{"dryRun":false,"planned":[{"name":"1","path":"/tmp/awt-fake-pool/1","classes":["leased"],"bytes":2048,"detail":"","processes":[]}],"destroyed":[{"name":"1","path":"/tmp/awt-fake-pool/1","classes":["leased"],"bytes":2048,"detail":"","processes":[]}],"skipped":[],"plannedBytes":2048,"freedBytes":2048}
+{"dryRun":false,"planned":[{"name":"1","path":"/tmp/awt-fake-pool/1","classes":["leased"],"risks":["a lease held by agent-a"],"branch":"feature","bytes":2048,"processes":[]}],"destroyed":[{"name":"1","path":"/tmp/awt-fake-pool/1","classes":["leased"],"risks":["a lease held by agent-a"],"branch":"feature","bytes":2048,"processes":[]}],"skipped":[],"plannedBytes":2048,"freedBytes":2048}
 JSON
     else
       cat <<'JSON'
-{"dryRun":true,"planned":[],"destroyed":[],"skipped":[{"name":"1","path":"/tmp/awt-fake-pool/1","classes":["leased"],"neededFlags":["--include-leased"],"leasedBulk":false,"detail":"target is leased"}],"plannedBytes":0,"freedBytes":0}
+{"dryRun":false,"planned":[],"destroyed":[],"skipped":[{"name":"1","path":"/tmp/awt-fake-pool/1","classes":["leased"],"risks":["a lease held by agent-a"],"needsConfirmation":true,"nameRequired":false,"reason":""}],"plannedBytes":0,"freedBytes":0}
 JSON
       exit 1
     fi

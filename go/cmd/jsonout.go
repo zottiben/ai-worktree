@@ -59,18 +59,20 @@ type jsonDestroyTarget struct {
 	Name      string        `json:"name"`
 	Path      string        `json:"path"`
 	Classes   []string      `json:"classes"`
+	Risks     []string      `json:"risks"`
+	Branch    string        `json:"branch"`
 	Bytes     int64         `json:"bytes"`
-	Detail    string        `json:"detail"`
 	Processes []jsonProcess `json:"processes"`
 }
 
 type jsonDestroySkip struct {
-	Name        string   `json:"name"`
-	Path        string   `json:"path"`
-	Classes     []string `json:"classes"`
-	NeededFlags []string `json:"neededFlags"`
-	LeasedBulk  bool     `json:"leasedBulk"`
-	Detail      string   `json:"detail"`
+	Name              string   `json:"name"`
+	Path              string   `json:"path"`
+	Classes           []string `json:"classes"`
+	Risks             []string `json:"risks"`
+	NeedsConfirmation bool     `json:"needsConfirmation"`
+	NameRequired      bool     `json:"nameRequired"`
+	Reason            string   `json:"reason"`
 }
 
 type jsonDestroyResult struct {
@@ -146,15 +148,15 @@ func pruneResultToJSON(result pool.PruneResult, dryRun bool) jsonPruneResult {
 }
 
 func destroyClassesToStrings(t pool.DestroyTarget) []string {
-	classes := t.Classes
-	if len(classes) == 0 && t.Class != "" {
-		classes = []pool.DestroyClass{t.Class}
-	}
-	out := make([]string, 0, len(classes))
-	for _, c := range classes {
+	out := make([]string, 0, len(t.Classes))
+	for _, c := range t.Classes {
 		out = append(out, string(c))
 	}
 	return out
+}
+
+func destroyRisks(t pool.DestroyTarget) []string {
+	return append(make([]string, 0, len(t.Risks)), t.Risks...)
 }
 
 func destroyTargetsToJSON(targets []pool.DestroyTarget) []jsonDestroyTarget {
@@ -168,8 +170,9 @@ func destroyTargetsToJSON(targets []pool.DestroyTarget) []jsonDestroyTarget {
 			Name:      t.Name,
 			Path:      t.Path,
 			Classes:   destroyClassesToStrings(t),
+			Risks:     destroyRisks(t),
+			Branch:    t.Branch,
 			Bytes:     t.Bytes,
-			Detail:    t.Detail,
 			Processes: procs,
 		})
 	}
@@ -179,20 +182,14 @@ func destroyTargetsToJSON(targets []pool.DestroyTarget) []jsonDestroyTarget {
 func destroySkipsToJSON(skips []pool.DestroySkip) []jsonDestroySkip {
 	out := make([]jsonDestroySkip, 0, len(skips))
 	for _, s := range skips {
-		needed := s.NeededFlags
-		if len(needed) == 0 && s.NeededFlag != "" {
-			needed = []string{s.NeededFlag}
-		}
-		if needed == nil {
-			needed = []string{}
-		}
 		out = append(out, jsonDestroySkip{
-			Name:        s.Target.Name,
-			Path:        s.Target.Path,
-			Classes:     destroyClassesToStrings(s.Target),
-			NeededFlags: needed,
-			LeasedBulk:  s.LeasedBulk,
-			Detail:      s.Target.Detail,
+			Name:              s.Target.Name,
+			Path:              s.Target.Path,
+			Classes:           destroyClassesToStrings(s.Target),
+			Risks:             destroyRisks(s.Target),
+			NeedsConfirmation: s.NeedsConfirmation,
+			NameRequired:      s.NameRequired,
+			Reason:            s.Reason,
 		})
 	}
 	return out

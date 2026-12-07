@@ -92,17 +92,24 @@ describe("AwtClient.destroy soft-skip handling", () => {
     // The fake exits 1 for a single-target skip but prints valid DestroyJSON.
     const result = await makeClient().destroy("/tmp/awt-fake-pool/1");
     expect(result.skipped).toHaveLength(1);
-    expect(result.skipped[0]?.neededFlags).toEqual(["--include-leased"]);
+    expect(result.skipped[0]?.needsConfirmation).toBe(true);
+    expect(result.skipped[0]?.risks).toEqual(["a lease held by agent-a"]);
     expect(result.destroyed).toHaveLength(0);
   });
 
-  test("destroys when the needed flag is provided (exit 0)", async () => {
+  test("destroys when confirmed with yes (exit 0)", async () => {
     const result = await makeClient().destroy("/tmp/awt-fake-pool/1", {
-      includeLeased: true,
       yes: true,
     });
     expect(result.destroyed).toHaveLength(1);
+    expect(result.destroyed[0]?.branch).toBe("feature");
     expect(result.freedBytes).toBe(2048);
+    expect(readLog()[0]).toBe("destroy /tmp/awt-fake-pool/1 --json --yes");
+  });
+
+  test("forwards --all and --dry-run", async () => {
+    await makeClient().destroy("/tmp/awt-fake-pool", { all: true, dryRun: true });
+    expect(readLog()[0]).toBe("destroy /tmp/awt-fake-pool --json --all --dry-run");
   });
 });
 

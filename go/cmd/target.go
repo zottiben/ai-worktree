@@ -9,9 +9,52 @@ import (
 	"github.com/zottiben/ai-worktree/go/internal/config"
 	"github.com/zottiben/ai-worktree/go/internal/git"
 	"github.com/zottiben/ai-worktree/go/internal/pool"
+	"github.com/zottiben/ai-worktree/go/internal/ui"
 )
 
 var errWorktreeUnmanaged = errors.New("worktree unmanaged")
+
+// resolveCurrentOrTarget resolves an explicit target with resolveWorktreeTarget.
+// Without one it takes the worktree that contains the current directory
+// ($AWT_DIR inside an awt subshell), never a sibling or the main checkout.
+func resolveCurrentOrTarget(args []string) (string, string, error) {
+	if len(args) > 0 {
+		return resolveWorktreeTarget(args[0])
+	}
+	if env := os.Getenv("AWT_DIR"); env != "" {
+		path, err := filepath.Abs(env)
+		if err != nil {
+			return "", "", err
+		}
+		poolDir, wtPath, err := resolveManagedWorktree(path)
+		if errors.Is(err, errWorktreeUnmanaged) {
+			return "", "", fmt.Errorf("AWT_DIR worktree %s is not managed by awt", path)
+		}
+		return poolDir, wtPath, err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", "", err
+	}
+	root, err := git.FindRepoRootFrom(cwd)
+	if err != nil {
+		return "", "", fmt.Errorf("not in a git repository: %w", err)
+	}
+	poolDir, wtPath, err := resolveManagedWorktree(root)
+	if errors.Is(err, errWorktreeUnmanaged) {
+		return "", "", fmt.Errorf("%s is not inside a worktree managed by awt; pass a worktree name from 'awt status'", cwd)
+	}
+	return poolDir, wtPath, err
+}
+
+// worktreeName returns the pool name of a managed worktree for messages, or
+// its path when the name cannot be read.
+func worktreeName(poolDir, wtPath string) string {
+	if entry, err := pool.FindByPath(poolDir, wtPath); err == nil && entry != nil {
+		return entry.Name
+	}
+	return ui.PrettyPath(wtPath)
+}
 
 // resolveWorktreeTarget accepts a worktree name or an exact worktree path. Only a
 // bare, nonexistent path can be a name: a typo in an explicit path or an

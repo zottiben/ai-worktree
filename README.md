@@ -67,21 +67,12 @@ exit                          # worktree is cleaned and returned to the pool
 | `awt get --lease` | Reserve a worktree without a subshell; prints its path to stdout |
 | `awt enter <n>` | Open a subshell in worktree `n`, even if it's in use |
 | `awt status` | Show the pool (add `--json` for machine-readable output) |
-| `awt return [name-or-path]` | Release, clean, and return a worktree by name or path (default: the one you are in) to the pool |
+| `awt return [name-or-path]` | Clean a worktree and give it back to the pool for other work (default: the one you are in) |
 | `awt prune` | Remove stale idle worktrees (dry run; `--yes` to delete) |
 | `awt prune --missing` | Clean missing checkout registrations in this pool (dry run; `--yes` to apply) |
-| `awt destroy <name-or-path>` | Remove a worktree by name or path (dry run; `--yes` to delete) |
+| `awt destroy [name-or-path]` | Remove a worktree you have finished with (default: the one you are in) |
 | `awt init` | Create an `awt.toml` |
 | `awt update` | Update to the latest release |
-
-`prune` and `destroy` are dry-run by default and only remove worktrees that are
-idle, clean, and merged. Removing anything riskier (dirty, unmerged, in-use, or
-leased) requires an explicit `--include-*` flag — run either command to see which.
-
-`awt destroy 5` selects worktree `5` from the current repository's pool, including
-when run inside a linked worktree. An existing relative path is treated as a
-path, not a name; use `./path` to force path lookup. Bulk destruction still
-requires a pool path: `awt destroy <pool-path> --all`.
 
 `awt status` and `awt get` reconcile pool state with Git's registered worktrees
 inside that pool. A missing checkout is shown as `missing`; its path is not reused
@@ -105,6 +96,30 @@ Deleted working files are not restored. Automatic recovery holds can be cleared,
 but explicit leases, Git locks, running owners, and paths that still exist are
 protected. No checkout files are deleted and no lifecycle hooks run. This mode
 cannot be combined with `--all`, `--global`, or `--prune-orphans`.
+
+### Finishing with a worktree
+
+```sh
+awt return                    # done for now: clean it and give it back to the pool
+awt destroy                   # finished: remove it
+```
+
+Both act on the worktree you are in, or take a name from `awt status`
+(`awt destroy 5`), including from the main checkout or a linked worktree. An
+existing relative path is treated as a path, not a name; use `./path` to force
+path lookup.
+
+Neither deletes your branch: committed work on a branch stays in the
+repository. When they would lose something - uncommitted changes or commits on
+no branch, and for `destroy` also a lease or running processes - they list it
+and ask once. `-y` (or `--force`) skips the question. Without a terminal, as for
+an agent or a script, they fail and name `--yes` instead of asking. Your own
+shell and agent are never stopped; other processes in the worktree are.
+
+`awt destroy <pool-path> --all` removes every worktree in that pool with nothing
+to lose and asks once first. Destroy the others by name. `awt destroy --dry-run`
+previews. `prune` is dry-run by default and only removes worktrees that are
+idle, clean, and merged.
 
 ### SDK
 

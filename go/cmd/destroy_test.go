@@ -69,7 +69,7 @@ func newDestroyPool(t *testing.T, root string) (repo, poolDir, target, sibling s
 	return repo, poolDir, state.Worktrees[0].Path, state.Worktrees[1].Path
 }
 
-func runDestroy(t *testing.T, args ...string) (jsonDestroyResult, error) {
+func captureDestroy(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	destroyCmd.Flags().VisitAll(func(flag *pflag.Flag) {
 		if err := flag.Value.Set(flag.DefValue); err != nil {
@@ -85,20 +85,65 @@ func runDestroy(t *testing.T, args ...string) (jsonDestroyResult, error) {
 	stdout := os.Stdout
 	os.Stdout = out
 	defer func() { os.Stdout = stdout }()
-	rootCmd.SetArgs(append([]string{"destroy", "--json"}, args...))
+	rootCmd.SetArgs(append([]string{"destroy"}, args...))
 	defer rootCmd.SetArgs(nil)
 	err = rootCmd.Execute()
 	data, readErr := os.ReadFile(out.Name())
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
+	return string(data), err
+}
+
+func runDestroy(t *testing.T, args ...string) (jsonDestroyResult, error) {
+	t.Helper()
+	data, err := captureDestroy(t, append([]string{"--json"}, args...)...)
 	var result jsonDestroyResult
 	if len(data) > 0 {
-		if decodeErr := json.Unmarshal(data, &result); decodeErr != nil {
+		if decodeErr := json.Unmarshal([]byte(data), &result); decodeErr != nil {
 			t.Fatalf("decode destroy output %q: %v", data, decodeErr)
 		}
 	}
 	return result, err
+}
+
+// answerPrompts makes destroy behave as if a person at a terminal answered
+// each question with the next answer.
+func answerPrompts(t *testing.T, answers ...func() bool) *int {
+	t.Helper()
+	asked := 0
+	interactive, ask := isInteractive, confirm
+	isInteractive = func() bool { return true }
+	confirm = func(string, bool) (bool, error) {
+		if asked >= len(answers) {
+			t.Fatalf("unexpected question %d", asked+1)
+		}
+		asked++
+		return answers[asked-1](), nil
+	}
+	t.Cleanup(func() { isInteractive, confirm = interactive, ask })
+	return &asked
+}
+
+// startOtherProcess runs a process that is not an ancestor of the test and
+// returns its identity for an owner reservation.
+func startOtherProcess(t *testing.T, dir string) (int32, int64) {
+	t.Helper()
+	sleep := exec.Command("sleep", "30")
+	sleep.Dir = dir
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = sleep.Process.Kill()
+		_ = sleep.Wait()
+	})
+	pid := int32(sleep.Process.Pid)
+	startedAt, ok := process.StartedAt(pid)
+	if !ok {
+		t.Fatal("cannot read child process identity")
+	}
+	return pid, startedAt
 }
 
 func TestDestroyExplicitPath(t *testing.T) {
@@ -128,7 +173,7 @@ func TestDestroyExplicitPath(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result, err := runDestroy(t, arg)
+			result, err := runDestroy(t, arg, "--dry-run")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,10 +197,9 @@ func TestDestroyRejectsInvalidTargets(t *testing.T) {
 		{"nested-missing-path", []string{"missing/5"}, "not managed by awt"},
 		{"main-checkout", []string{"."}, "not managed by awt"},
 		{"multiple-targets", []string{"5", "6"}, "at most 1 arg"},
-		{"no-target", nil, "specify a worktree name or path"},
+		{"no-target", nil, "not inside a worktree managed by awt"},
 		{"bulk-no-target", []string{"--all"}, "requires a pool path"},
 		{"bulk-name", []string{"5", "--all"}, "cannot resolve an awt pool"},
-		{"bulk-leased", []string{".", "--all", "--include-leased"}, "cannot be combined"},
 		{"existing-directory", []string{"5"}, "not managed by awt"},
 		{"outside-repository", []string{"5"}, "outside a git repository"},
 		{"other-repository", []string{"5"}, "no worktree named"},
@@ -201,19 +245,18 @@ func TestDestroyRejectsInvalidTargets(t *testing.T) {
 	}
 }
 
-func TestDestroyByNameKeepsRiskGates(t *testing.T) {
-	for _, risk := range []string{"dirty", "unmerged", "leased", "in-use"} {
+func TestDestroyWithoutTerminalNeedsYes(t *testing.T) {
+	for _, risk := range []string{"dirty", "unbranched-commits", "leased", "in-use"} {
 		t.Run(risk, func(t *testing.T) {
 			repo, poolDir, target, _ := newDestroyPool(t, "")
 			t.Chdir(repo)
-			needed := pool.IncludeUnlandedFlag
 			switch risk {
 			case "dirty":
 				if err := os.WriteFile(filepath.Join(target, "untracked.txt"), []byte("keep"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-			case "unmerged":
-				destroyGit(t, target, "commit", "--allow-empty", "-qm", "unlanded work")
+			case "unbranched-commits":
+				destroyGit(t, target, "commit", "--allow-empty", "-qm", "work on a detached HEAD")
 			case "leased", "in-use":
 				state, err := pool.ReadState(poolDir)
 				if err != nil {
@@ -221,38 +264,132 @@ func TestDestroyByNameKeepsRiskGates(t *testing.T) {
 				}
 				if risk == "leased" {
 					state.Worktrees[0].Leased = true
-					needed = pool.IncludeLeasedFlag
 				} else {
-					pid := int32(os.Getpid())
-					startedAt, ok := process.StartedAt(pid)
-					if !ok {
-						t.Fatal("cannot read test process identity")
-					}
-					state.Worktrees[0].OwnerPID = pid
-					state.Worktrees[0].OwnerStartedAt = startedAt
-					needed = pool.IncludeInUseFlag
+					state.Worktrees[0].OwnerPID, state.Worktrees[0].OwnerStartedAt = startOtherProcess(t, repo)
 				}
 				if err := pool.WriteState(poolDir, state); err != nil {
 					t.Fatal(err)
 				}
 			}
-			result, err := runDestroy(t, "5", "--yes")
-			if err == nil || !strings.Contains(err.Error(), needed) {
-				t.Fatalf("want missing %s error, got %v", needed, err)
+			result, err := runDestroy(t, "5")
+			if err == nil || !strings.Contains(err.Error(), "--yes") {
+				t.Fatalf("want an error naming --yes, got %v", err)
 			}
 			if len(result.Destroyed) != 0 || len(result.Skipped) != 1 || result.Skipped[0].Path != target ||
-				!slices.Contains(result.Skipped[0].NeededFlags, needed) {
+				!result.Skipped[0].NeedsConfirmation || !slices.Contains(result.Skipped[0].Classes, risk) {
 				t.Fatalf("expected %s skip, got %+v", risk, result)
 			}
 			if _, err := os.Stat(filepath.Join(target, ".git")); err != nil {
 				t.Fatalf("protected target must survive: %v", err)
+			}
+
+			result, err = runDestroy(t, "5", "--yes")
+			if err != nil || len(result.Destroyed) != 1 {
+				t.Fatalf("--yes must destroy it, got %+v, %v", result, err)
+			}
+		})
+	}
+}
+
+func TestDestroyAsksAtTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		answer    bool
+		lateRisk  bool
+		destroyed bool
+		wantErr   string
+	}{
+		{"yes", true, false, true, ""},
+		{"no", false, false, false, ""},
+		{"risk-after-answer", true, true, false, "uncommitted changes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, poolDir, target, sibling := newDestroyPool(t, "")
+			t.Chdir(repo)
+			state, err := pool.ReadState(poolDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Worktrees[0].Leased = true
+			state.Worktrees[0].LeaseHolder = "old-session"
+			if err := pool.WriteState(poolDir, state); err != nil {
+				t.Fatal(err)
+			}
+			asked := answerPrompts(t, func() bool {
+				if tc.lateRisk {
+					if err := os.WriteFile(filepath.Join(target, "new.txt"), []byte("new work"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return tc.answer
+			})
+
+			_, err = captureDestroy(t, "5")
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("want error %q, got %v", tc.wantErr, err)
+			}
+			if *asked != 1 {
+				t.Fatalf("asked %d questions, want 1", *asked)
+			}
+			if _, err := os.Stat(target); os.IsNotExist(err) != tc.destroyed {
+				t.Fatalf("destroyed = %v, want %v", !os.IsNotExist(err), tc.destroyed)
+			}
+			if _, err := os.Stat(filepath.Join(sibling, ".git")); err != nil {
+				t.Fatalf("sibling must survive: %v", err)
+			}
+		})
+	}
+}
+
+func TestDestroyPool(t *testing.T) {
+	for _, mode := range []string{"no-terminal", "yes", "answer-yes", "answer-no"} {
+		t.Run(mode, func(t *testing.T) {
+			repo, poolDir, leased, disposable := newDestroyPool(t, "")
+			t.Chdir(repo)
+			state, err := pool.ReadState(poolDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.Worktrees[0].Leased = true
+			if err := pool.WriteState(poolDir, state); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{poolDir, "--all"}
+			switch mode {
+			case "yes":
+				args = append(args, "--yes")
+			case "answer-yes", "answer-no":
+				answerPrompts(t, func() bool { return mode == "answer-yes" })
+			}
+
+			var removed bool
+			if mode == "no-terminal" {
+				result, err := runDestroy(t, args...)
+				if err == nil || !strings.Contains(err.Error(), "--yes") {
+					t.Fatalf("want an error naming --yes, got %v", err)
+				}
+				if len(result.Planned) != 1 || result.Planned[0].Path != disposable ||
+					len(result.Skipped) != 1 || !result.Skipped[0].NameRequired {
+					t.Fatalf("unexpected plan %+v", result)
+				}
+			} else {
+				if _, err := captureDestroy(t, args...); err != nil {
+					t.Fatal(err)
+				}
+				removed = mode != "answer-no"
+			}
+			if _, err := os.Stat(disposable); os.IsNotExist(err) != removed {
+				t.Fatalf("disposable removed = %v, want %v", !os.IsNotExist(err), removed)
+			}
+			if _, err := os.Stat(filepath.Join(leased, ".git")); err != nil {
+				t.Fatalf("bulk destroy must keep the leased worktree: %v", err)
 			}
 		})
 	}
 }
 
 func TestDestroyByNameRemovesOnlyTarget(t *testing.T) {
-	for _, name := range []string{"5", "review-feature", "leased-and-dirty"} {
+	for _, name := range []string{"5", "review-feature", "leased-and-dirty", "retired-flags", "branch-work"} {
 		t.Run(name, func(t *testing.T) {
 			repo, poolDir, target, sibling := newDestroyPool(t, "")
 			t.Chdir(repo)
@@ -262,12 +399,21 @@ func TestDestroyByNameRemovesOnlyTarget(t *testing.T) {
 			}
 			state.Worktrees[0].Name = name
 			args := []string{name, "--yes"}
-			if name == "leased-and-dirty" {
+			switch name {
+			case "leased-and-dirty", "retired-flags":
 				state.Worktrees[0].Leased = true
 				if err := os.WriteFile(filepath.Join(target, "untracked.txt"), []byte("disposable test data"), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				args = append(args, pool.IncludeLeasedFlag, pool.IncludeUnlandedFlag)
+				if name == "retired-flags" {
+					args = append(args, "--include-leased", "--include-unlanded", "--include-in-use")
+				}
+			case "branch-work":
+				// Commits on a branch survive in the repository, so nothing is
+				// at risk and destroy needs no --yes.
+				destroyGit(t, target, "checkout", "-qb", "feature")
+				destroyGit(t, target, "commit", "--allow-empty", "-qm", "branch work")
+				args = []string{name}
 			}
 			if err := pool.WriteState(poolDir, state); err != nil {
 				t.Fatal(err)
@@ -278,6 +424,12 @@ func TestDestroyByNameRemovesOnlyTarget(t *testing.T) {
 			}
 			if len(result.Destroyed) != 1 || result.Destroyed[0].Path != target {
 				t.Fatalf("expected only %s removed, got %+v", target, result)
+			}
+			if name == "branch-work" {
+				if result.Destroyed[0].Branch != "feature" {
+					t.Fatalf("expected branch feature reported as kept, got %+v", result.Destroyed[0])
+				}
+				destroyGit(t, repo, "rev-parse", "--verify", "refs/heads/feature")
 			}
 			if _, err := os.Stat(target); !os.IsNotExist(err) {
 				t.Fatalf("target still exists: %v", err)
@@ -315,7 +467,7 @@ func TestDestroyByName(t *testing.T) {
 				}
 				t.Chdir(cwd)
 
-				result, err := runDestroy(t, "5")
+				result, err := runDestroy(t, "5", "--dry-run")
 				if err != nil {
 					t.Fatalf("destroy 5: %v", err)
 				}

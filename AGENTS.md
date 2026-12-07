@@ -49,17 +49,31 @@ unpushed work. The implemented, tested guarantees:
   explicit paths never fall back to name lookup, avoiding accidental deletion of
   a different target. Paths match the recorded worktree by file identity, so
   symlink aliases resolve, but never by containment; only a bare `awt return`
-  takes the worktree that contains the current directory (covered in
-  `go/cmd/destroy_test.go` and `go/cmd/return_test.go`). `destroy <pool> --all`
-  acts on that pool only. There is NO cross-pool/global destroy; `--all` without
-  a pool path is an error. Never act on a sibling or the primary checkout by
-  inference.
-- **Dry-run by default.** `prune` and `destroy` preview and remove nothing unless
-  `--yes` is passed.
-- **Per-risk opt-in.** A bare `destroy --yes` removes only the disposable set
-  (merged, clean, idle, unleased). Each risky class is its own flag:
-  `--include-unlanded` (dirty/unmerged/unverified), `--include-in-use` (running
-  process), `--include-leased` (leased — single name or path only, NEVER via `--all`).
+  or `awt destroy` takes the worktree that contains the current directory
+  (covered in `go/cmd/destroy_test.go`, `go/cmd/return_test.go` and
+  `go/cmd/inside_test.go`). `destroy <pool> --all` acts on that pool only.
+  There is NO cross-pool/global destroy; `--all` without a pool path is an
+  error. Never act on a sibling or the primary checkout by inference.
+- **Ask once before real loss; never a flag per risk.** Users and agents must
+  not have to remember flag combinations to finish with a worktree (the old
+  `--include-*` flags are deprecated no-ops). A worktree is disposable when
+  removing it loses nothing: unleased, idle, clean, and every commit on a
+  branch, tag or remote-tracking ref. `destroy` and `return` never delete
+  branches. When something would be lost, they list it and ask once; `-y`,
+  `--yes` or `--force` answers for them. Without a terminal, or with `--json`,
+  they fail non-zero and name `--yes` - never exit 0 having done nothing. A
+  destroy re-checks under the lock and keeps the worktree if a risk appeared
+  after the answer. `destroy --dry-run` previews; `prune` stays dry-run unless
+  `--yes`.
+- **The caller is not "in use".** awt's own process and its ancestors (the
+  shell, agent or `awt get` subshell that ran it) never count as using a
+  worktree and are never stopped; other processes in it are stopped before a
+  destroy or return. After a destroy from an `awt get` subshell, `exit` leaves
+  the pool alone (covered in `go/cmd/inside_test.go` and
+  `go/internal/process/terminate_test.go`).
+- **Bulk destroy removes only the disposable set.** `destroy <pool> --all` asks
+  once (or takes `--yes`) and removes only disposable worktrees; anything at
+  risk, including every leased worktree, must be destroyed by name.
 - **Leases and dirty state are protected.** Leased worktrees are never handed out
   by `get`, never removed by normal prune, and never bulk-destroyed. Dirty detection includes
   untracked files even when git config hides them.
@@ -89,8 +103,9 @@ unpushed work. The implemented, tested guarantees:
   verifies it — never silently reused or deleted.
 
 These are backed by tests in `go/internal/pool/` (`destroy_test.go`,
-`prune_test.go`, `state_test.go`, `pool_test.go`). Any change to removal/lease
-semantics MUST keep those green and add a case for the new behavior.
+`prune_test.go`, `state_test.go`, `pool_test.go`) and `go/cmd/`. Any change to
+removal/lease semantics MUST keep those green and add a case for the new
+behavior.
 
 ### 3. One repository, one pool
 Every command that reads or changes a pool resolves the repository through the

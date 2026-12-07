@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -337,6 +338,23 @@ func IsDirty(worktreePath string) (bool, error) {
 		return false, err
 	}
 	return out != "", nil
+}
+
+// UnbranchedCommits counts the commits reachable from the worktree's HEAD that
+// no branch, tag or remote-tracking ref contains. Removing or resetting the
+// worktree loses them, while commits on a branch stay in the repository.
+func UnbranchedCommits(worktreePath string) (int, error) {
+	out, err := runGit(worktreePath, "rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+// CurrentBranch returns the branch checked out in the worktree, or "" when its
+// HEAD is detached.
+func CurrentBranch(worktreePath string) (string, error) {
+	return runGit(worktreePath, "branch", "--show-current")
 }
 
 // ShortHash returns the first 3 bytes of the SHA-256 of s as hex. It is used to

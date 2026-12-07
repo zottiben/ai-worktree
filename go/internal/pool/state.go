@@ -107,9 +107,9 @@ func recoveryLease(wt WorktreeEntry) bool {
 // state - including who owned or leased each worktree - is gone, so on-disk
 // evidence alone cannot tell an idle spare from a live, process-independent
 // lease. Every recovered entry is therefore marked leased: Acquire and prune
-// skip it, and destroy only removes it via an explicit, single-target
-// --include-leased. A human clears the false lease with `awt status` to see it
-// and `awt return` (or `awt destroy --include-leased`) once verified.
+// skip it, and destroy only removes it when it is named and the lease is
+// confirmed. A human clears the false lease with `awt status` to see it and
+// `awt return` (or `awt destroy <name>`) once verified.
 func recoverCorruptState(poolDir string, parseErr error) (State, error) {
 	slots, err := os.ReadDir(poolDir)
 	if err != nil {
@@ -149,7 +149,7 @@ func recoverCorruptState(poolDir string, parseErr error) (State, error) {
 			})
 		}
 	}
-	fmt.Fprintf(os.Stderr, "awt: WARNING: state file %s is corrupt or truncated (%v); recovering from worktrees found on disk. They are marked leased until verified - see `awt status`, then `awt return` or `awt destroy --include-leased`.\n", stateFilePath(poolDir), parseErr)
+	fmt.Fprintf(os.Stderr, "awt: WARNING: state file %s is corrupt or truncated (%v); recovering from worktrees found on disk. They are marked leased until verified - see `awt status`, then `awt return` or `awt destroy <name>`.\n", stateFilePath(poolDir), parseErr)
 	return State{Worktrees: recovered}, nil
 }
 

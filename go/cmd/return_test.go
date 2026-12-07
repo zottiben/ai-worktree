@@ -32,6 +32,10 @@ func TestReturnCLI(t *testing.T) {
 		{"main-checkout", "not inside a worktree managed by awt"},
 		{"outside-repository", "outside a git repository"},
 		{"slot-directory", "not managed by awt"},
+		{"dirty-without-terminal", "it has uncommitted changes. Re-run with --yes"},
+		{"dirty-with-yes", ""},
+		{"detached-commit-without-terminal", "it has 1 commit on no branch"},
+		{"branch-commit", ""},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			repo, poolDir, target, sibling := newDestroyPool(t, "")
@@ -90,6 +94,18 @@ func TestReturnCLI(t *testing.T) {
 				dir = t.TempDir()
 			case "slot-directory":
 				dir, args = poolDir, []string{"return", "5"}
+			case "dirty-without-terminal", "dirty-with-yes":
+				if err := os.WriteFile(filepath.Join(target, "scratch.txt"), []byte("scratch"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if tc.scenario == "dirty-with-yes" {
+					args = append(args, "-y")
+				}
+			case "detached-commit-without-terminal":
+				destroyGit(t, target, "commit", "--allow-empty", "-qm", "work on a detached HEAD")
+			case "branch-commit":
+				destroyGit(t, target, "checkout", "-qb", "feature")
+				destroyGit(t, target, "commit", "--allow-empty", "-qm", "branch work")
 			}
 
 			command := exec.Command(binary, args...)
@@ -112,6 +128,9 @@ func TestReturnCLI(t *testing.T) {
 				}
 				if leased[target] {
 					t.Fatalf("target lease must be released: %+v\n%s", state, out)
+				}
+				if tc.scenario == "branch-commit" {
+					destroyGit(t, repo, "rev-parse", "--verify", "refs/heads/feature")
 				}
 				return
 			}
